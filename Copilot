@@ -1,0 +1,155 @@
+-- Script: OptimizeMobilePerformance.lua
+-- Có thể đặt trong StarterPlayerScripts để chạy trên client mobile
+
+local RunService = game:GetService("RunService")
+local CollectionService = game:GetService("CollectionService")
+local PhysicsService = game:GetService("PhysicsService")
+local Debris = game:GetService("Debris")
+local Players = game:GetService("Players")
+local player = Players.LocalPlayer
+
+------------------------------------------------------------
+-- COLLISION GROUP SETUP
+------------------------------------------------------------
+local function ensureCollisionGroup(name)
+    local ok = pcall(function() PhysicsService:CreateCollisionGroup(name) end)
+end
+
+ensureCollisionGroup("NoCollide")
+ensureCollisionGroup("Effects")
+PhysicsService:CollisionGroupSetCollidable("NoCollide", "Default", false)
+PhysicsService:CollisionGroupSetCollidable("Effects", "Default", false)
+
+local function setGroup(part, group)
+    pcall(function()
+        if part:IsA("BasePart") then
+            PhysicsService:SetPartCollisionGroup(part, group)
+        end
+    end)
+end
+
+------------------------------------------------------------
+-- CLEANUP FUNCTIONS
+------------------------------------------------------------
+local function softDisable(instance)
+    if instance:IsA("ParticleEmitter") then
+        instance.Enabled = false
+        instance.Rate = math.min(instance.Rate, 2)
+    elseif instance:IsA("Trail") or instance:IsA("Beam") then
+        instance.Enabled = false
+    elseif instance:IsA("Explosion") then
+        instance.Visible = false
+        instance.BlastRadius = math.min(instance.BlastRadius, 5)
+    elseif instance:IsA("PointLight") or instance:IsA("SpotLight") then
+        instance.Enabled = false
+        instance.Brightness = math.min(instance.Brightness, 0.5)
+        instance.Range = math.min(instance.Range, 10)
+        instance.Shadows = false
+    elseif instance:IsA("Decal") or instance:IsA("Texture") then
+        instance.Transparency = 1
+    elseif instance:IsA("Constraint") or instance:IsA("Weld") or instance:IsA("Motor6D") then
+        instance.Enabled = false
+    end
+end
+
+local function reduceCollision(part)
+    if part:IsA("BasePart") then
+        if CollectionService:HasTag(part, "NoCollide") then
+            part.CanCollide = false
+            setGroup(part, "NoCollide")
+        elseif CollectionService:HasTag(part, "EffectPart") then
+            part.CanCollide = false
+            setGroup(part, "Effects")
+            part.CastShadow = false
+        end
+    end
+end
+
+local function scheduleDebris(obj)
+    if CollectionService:HasTag(obj, "Temporary") then
+        Debris:AddItem(obj, 10)
+    end
+end
+
+------------------------------------------------------------
+-- INITIAL CLEANUP
+------------------------------------------------------------
+local function applyCleanup(root)
+    for _, obj in ipairs(root:GetDescendants()) do
+        softDisable(obj)
+        reduceCollision(obj)
+        scheduleDebris(obj)
+    end
+end
+
+applyCleanup(workspace)
+
+workspace.DescendantAdded:Connect(function(obj)
+    task.defer(function()
+        softDisable(obj)
+        reduceCollision(obj)
+        scheduleDebris(obj)
+    end)
+end)
+
+------------------------------------------------------------
+-- NPC THROTTLING
+------------------------------------------------------------
+local function throttleNPCs()
+    for _, npc in ipairs(CollectionService:GetTagged("HeavyNPC")) do
+        local humanoid = npc:FindFirstChildOfClass("Humanoid")
+        if humanoid then
+            npc:SetAttribute("AIEnabled", false)
+            humanoid.AutoRotate = false
+            humanoid.WalkSpeed = math.min(humanoid.WalkSpeed, 8)
+        end
+    end
+end
+
+task.spawn(function()
+    while true do
+        throttleNPCs()
+        task.wait(1)
+    end
+end)
+
+------------------------------------------------------------
+-- FPS OVERLAY GUI
+------------------------------------------------------------
+local ScreenGui = Instance.new("ScreenGui")
+ScreenGui.ResetOnSpawn = false
+ScreenGui.IgnoreGuiInset = true
+ScreenGui.DisplayOrder = 10
+ScreenGui.Name = "PerfOverlay"
+ScreenGui.Parent = player:WaitForChild("PlayerGui")
+
+local Label = Instance.new("TextLabel")
+Label.Size = UDim2.new(0, 120, 0, 24)
+Label.Position = UDim2.new(0, 6, 0, 6)
+Label.BackgroundTransparency = 0.3
+Label.BackgroundColor3 = Color3.fromRGB(20, 20, 20)
+Label.TextColor3 = Color3.fromRGB(220, 220, 220)
+Label.TextXAlignment = Enum.TextXAlignment.Left
+Label.TextYAlignment = Enum.TextYAlignment.Center
+Label.Font = Enum.Font.Gotham
+Label.TextSize = 14
+Label.BorderSizePixel = 0
+Label.Text = "FPS: ..."
+Label.Parent = ScreenGui
+
+local frameTimes = {}
+local function updateFPS(delta)
+    table.insert(frameTimes, delta)
+    if #frameTimes > 60 then
+        table.remove(frameTimes, 1)
+    end
+    local sum = 0
+    for _, d in ipairs(frameTimes) do sum += d end
+    local avg = sum / math.max(#frameTimes, 1)
+    local fps = math.clamp(math.floor(1 / math.max(avg, 0.0001)), 1, 240)
+    Label.Text = "FPS: " .. fps
+end
+
+RunService.RenderStepped:Connect(function(delta)
+    updateFPS(delta)
+end)
